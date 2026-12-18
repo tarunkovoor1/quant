@@ -259,7 +259,7 @@ def feature(icon, heading, text):
 
 
 def create_picker_app():
-    app = make_dash(__name__, "StataStock · every ticker, every minute")
+    app = make_dash(__name__, "StataStock")
 
     def layout():
         files = catalog()
