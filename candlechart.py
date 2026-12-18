@@ -388,13 +388,13 @@ class BarSource:
         n = max(hi - lo, 0) * self.row_minutes
         return n * self.regular_ratio if regular_hours else n
 
-    def rule_for(self, start, end, regular_hours):
+    def rule_for(self, start, end, regular_hours, target=TARGET_CANDLES):
         """
-        Finest candle size that keeps the window near TARGET_CANDLES candles.
+        Finest candle size that keeps the window near target candles.
         """
         minutes = self.minute_count(start, end, regular_hours)
         for rule in self.ladder:
-            if minutes / RULE_MINUTES[rule] <= TARGET_CANDLES * TARGET_SLACK:
+            if minutes / RULE_MINUTES[rule] <= target * TARGET_SLACK:
                 return rule
         return self.ladder[-1]
 
@@ -441,9 +441,21 @@ def clamp_window(source, start, end):
 def load_window(source, vis_start, vis_end):
     """
     Widen the visible window by the buffer margin, clipped to the data bounds.
+
+    The margin is measured in rows of data as well as in time, taking the
+    wider: a margin of time alone, next to a weekend or holiday, can be all
+    gap and load no bars at all, leaving nothing to pan into.
     """
     pad = (vis_end - vis_start) * BUFFER_FACTOR
-    return max(vis_start - pad, source.start), min(vis_end + pad, source.end)
+    start, end = vis_start - pad, vis_end + pad
+
+    index = source.df.index
+    lo = index.searchsorted(vis_start, side='left')
+    hi = index.searchsorted(vis_end, side='right')
+    rows = max(int((hi - lo) * BUFFER_FACTOR), 1)
+    start = min(start, index[max(lo - rows, 0)])
+    end = max(end, index[min(hi + rows, len(index)) - 1])
+    return max(start, source.start), min(end, source.end)
 
 
 def visible_range(relayout):
@@ -624,6 +636,403 @@ def format_window(start, end, rule):
     return f"{start.strftime(fmt)} to {end.strftime(fmt)}"
 
 
+# --- Look ------------------------------------------------------------------------
+# The page styling lives in assets/theme.css, which Dash serves with every page;
+# these are the matching colours for what Plotly draws inside the charts.
+
+UP_COLOR = '#16c784'
+DOWN_COLOR = '#f6465d'
+TEXT_COLOR = '#e6edf7'
+MUTED_COLOR = '#9aa8bf'
+GRID_COLOR = 'rgba(148,163,184,0.08)'
+SANS = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Inter, Roboto, sans-serif'
+MONO = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace'
+GRAPH_CONFIG = {'scrollZoom': True, 'displaylogo': False,
+                'modeBarButtonsToRemove': ['lasso2d', 'autoScale2d']}
+# A small candle pair, the site's logo
+LOGO_SVG = (
+    "data:image/svg+xml;utf8,"
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'>"
+    "<defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>"
+    "<stop offset='0' stop-color='%2322d3ee'/><stop offset='1' stop-color='%238b5cf6'/>"
+    "</linearGradient></defs>"
+    "<rect x='1' y='1' width='26' height='26' rx='8' fill='url(%23g)'/>"
+    "<path d='M10 6v16M18 5v17' stroke='%23070b14' stroke-width='1.6' stroke-linecap='round'/>"
+    "<rect x='7.5' y='10' width='5' height='8' rx='1.2' fill='%23070b14'/>"
+    "<rect x='15.5' y='8' width='5' height='10' rx='1.2' fill='none' stroke='%23070b14' stroke-width='1.6'/>"
+    "</svg>")
+
+
+# Every page's <head>: sized for phones (including the notch, via
+# viewport-fit=cover) and installable on an iPhone's Home Screen, where it opens
+# full screen like an app. The icon and manifest paths are absolute because
+# chart pages are served under their own prefix but /assets/ is always there.
+PAGE_METAS = [
+    {'name': 'viewport', 'content': 'width=device-width, initial-scale=1, viewport-fit=cover'},
+    {'name': 'theme-color', 'content': '#070b14'},
+    {'name': 'apple-mobile-web-app-capable', 'content': 'yes'},
+    {'name': 'mobile-web-app-capable', 'content': 'yes'},
+    {'name': 'apple-mobile-web-app-status-bar-style', 'content': 'black-translucent'},
+    {'name': 'apple-mobile-web-app-title', 'content': 'Candles'},
+    {'name': 'format-detection', 'content': 'telephone=no'},
+]
+INDEX_STRING = """<!DOCTYPE html>
+<html lang="en">
+<head>
+{%metas%}
+<title>{%title%}</title>
+<link rel="icon" type="image/png" href="/assets/icon-192.png">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link rel="manifest" href="/assets/manifest.json">
+{%css%}
+</head>
+<body>
+{%app_entry%}
+<footer>{%config%}{%scripts%}{%renderer%}</footer>
+</body>
+</html>"""
+# Chart heights on a phone, where the desktop heights would fill several screens
+PHONE_HEIGHT = 460
+PHONE_MULTI_HEIGHT = 400
+# A phone opens on a shorter window with fewer, wider candles: a week of
+# 1-minute data (a quarter of daily data) at about 80 candles, against a month
+# at about 400 on a computer
+PHONE_TARGET_CANDLES = 80
+PHONE_LOOKBACK = pd.DateOffset(days=7)
+PHONE_DAILY_LOOKBACK = pd.DateOffset(months=3)
+# On a phone Plotly's own gestures are off (assets/touchzoom.js does pinch and
+# swipe), as are the double-tap jump to the whole history (too easy to trigger
+# by accident) and the mode bar; buttons under the chart zoom and step too
+PHONE_GRAPH_CONFIG = {'scrollZoom': False, 'doubleClick': False, 'displayModeBar': False,
+                      'displaylogo': False}
+# The touch buttons: id -> (label, what it does to the window)
+TOUCH_BUTTONS = {
+    'touch-left': ("‹  Earlier", 'left'),
+    'touch-out': ("−", 'out'),
+    'touch-reset': ("Reset", 'reset'),
+    'touch-in': ("+", 'in'),
+    'touch-right': ("Later  ›", 'right'),
+}
+# Narrowest window the + button zooms to
+MIN_TOUCH_SPAN = pd.Timedelta(minutes=30)
+
+
+def make_dash(name, title, **kwargs):
+    """
+    A Dash app with the site's page shell.
+    """
+    app = Dash(name, title=title, meta_tags=PAGE_METAS, **kwargs)
+    app.index_string = INDEX_STRING
+    return app
+
+
+def is_phone():
+    """
+    Whether the request being answered comes from a phone, so a chart can be
+    drawn compact: shorter, with tighter margins and a short title. iPads
+    report themselves as Macs and get the full chart, which suits their size.
+    """
+    try:
+        from flask import request
+        agent = request.headers.get('User-Agent', '')
+    except RuntimeError:
+        # Outside a request (a script building a figure directly)
+        return False
+    return 'iPhone' in agent or 'iPod' in agent or ('Android' in agent and 'Mobile' in agent)
+
+
+def candle_target():
+    """
+    About how many candles a chart should show for the device asking.
+    """
+    return PHONE_TARGET_CANDLES if is_phone() else TARGET_CANDLES
+
+
+def default_start_for(source, interval, daily, phone):
+    """
+    First day of the window a page opens on.
+    """
+    first_day = source.start.date()
+    if phone and interval not in DEFAULT_LOOKBACK:
+        lookback = PHONE_DAILY_LOOKBACK if daily else PHONE_LOOKBACK
+    elif interval in DEFAULT_LOOKBACK:
+        lookback = DEFAULT_LOOKBACK[interval]
+    else:
+        lookback = pd.DateOffset(years=1) if daily else pd.DateOffset(months=1)
+    return first_day if lookback is None else max(first_day, (source.end - lookback).date())
+
+
+def touch_controls(phone):
+    """
+    The phone's zoom and step buttons. On a computer they are in the page but
+    hidden, as the callbacks listen to them either way.
+    """
+    buttons = [html.Button(label, id=key, className=f'touch-btn touch-{action}')
+               for key, (label, action) in TOUCH_BUTTONS.items()]
+    return html.Div([
+        html.Div(buttons, className='touch-buttons'),
+        html.Div("Pinch to zoom · swipe sideways to move through time", className='touch-hint'),
+    ], className='touch-controls', style=None if phone else {'display': 'none'})
+
+
+def touch_window(trigger, view):
+    """
+    The window after a touch button press, worked out from the one on screen:
+    + halves it around its middle, − doubles it, Earlier and Later step half a
+    window. None for anything else (Reset goes back to the picked date range).
+    """
+    action = TOUCH_BUTTONS.get(trigger, (None, None))[1] if isinstance(trigger, str) else None
+    if not view or action not in ('in', 'out', 'left', 'right'):
+        return None
+    start, end = pd.Timestamp(view['vis_start']), pd.Timestamp(view['vis_end'])
+    span = end - start
+    mid = start + span / 2
+    if action == 'in':
+        span = max(span / 2, MIN_TOUCH_SPAN)
+        return mid - span / 2, mid + span / 2
+    if action == 'out':
+        return mid - span, mid + span
+    step = span / 2 if action == 'right' else -span / 2
+    return start + step, end + step
+
+
+def style_figure(fig):
+    """
+    The dark theme for a chart: transparent so the page's card shows through,
+    quiet grid lines, crosshair spikes and a dark hover box.
+    """
+    if is_phone():
+        # On a phone the mode bar is always showing and sits over the title:
+        # keep only pan, box select and reset
+        fig.update_layout(modebar=dict(remove=[
+            'toImage', 'zoom', 'zoomin', 'zoomout', 'autoscale', 'togglespikelines',
+            'hoverclosest', 'hovercompare']))
+        # Plotly has no pinch zoom and its own drags fight the page's scrolling,
+        # so on a phone it keeps its hands off: assets/touchzoom.js does the
+        # pinch and the sideways swipe, and refits the price scale as it goes
+        fig.update_layout(dragmode=False)
+        # A few level date labels, rather than many tilted ones, on a narrow screen
+        fig.update_xaxes(fixedrange=True, nticks=4, tickangle=0)
+        fig.update_yaxes(fixedrange=True)
+    fig.update_layout(
+        template='plotly_dark',
+        paper_bgcolor='rgba(0,0,0,0)',
+        plot_bgcolor='rgba(0,0,0,0)',
+        font=dict(family=SANS, color=MUTED_COLOR, size=12),
+        title=dict(x=0.012, xanchor='left', font=dict(size=15, color=TEXT_COLOR)),
+        hoverlabel=dict(bgcolor='#111a2b', bordercolor='rgba(148,163,184,0.35)',
+                        font=dict(family=MONO, color=TEXT_COLOR, size=12)),
+        legend=dict(bgcolor='rgba(0,0,0,0)', font=dict(color=TEXT_COLOR)),
+    )
+    fig.update_xaxes(gridcolor=GRID_COLOR, zeroline=False, linecolor='rgba(148,163,184,0.18)',
+                     showspikes=True, spikemode='across', spikesnap='cursor',
+                     spikecolor='rgba(148,163,184,0.45)', spikethickness=1, spikedash='dot')
+    fig.update_yaxes(gridcolor=GRID_COLOR, zeroline=False, tickfont=dict(family=MONO),
+                     title_font=dict(color=MUTED_COLOR))
+    return fig
+
+
+def topbar(link=None):
+    """
+    The bar across the top of every page: the site's name and, if given, a
+    (text, href) link on the right.
+    """
+    brand = html.A([html.Img(src=LOGO_SVG, width=28, height=28, alt=""),
+                    html.Span(["Candle ", html.B("Charts")])],
+                   href=link[1] if link else None, className='brand')
+    right = html.A(link[0], href=link[1], className='topbar-link') if link else None
+    return html.Header([brand, right], className='topbar')
+
+
+def format_value(value, daily):
+    """
+    A price with as many decimals as it needs, or a rate as a percentage.
+    """
+    if value is None or pd.isna(value):
+        return "—"
+    if daily:
+        return f"{value:.2f}%"
+    return f"{value:,.4f}" if abs(value) < 1 else f"{value:,.2f}"
+
+
+def format_change(change, pct, daily):
+    """
+    Text and direction class ('up', 'down' or 'flat') for a move.
+    """
+    if change is None or pd.isna(change):
+        return "—", 'flat'
+    direction = 'up' if change > 0 else 'down' if change < 0 else 'flat'
+    arrow = {'up': '▲', 'down': '▼', 'flat': '■'}[direction]
+    if daily:
+        # Rates move in percentage points; basis points read better
+        return f"{arrow} {change * 100:+.0f} bp", direction
+    return f"{arrow} {change:+,.2f} ({pct:+.2f}%)", direction
+
+
+def summarize(df):
+    """
+    Headline numbers for a ticker from its full history: the latest value, the
+    move since the previous session, that session's range and volume, and the
+    last year's range and move. Each lookup is a searchsorted, so this stays
+    quick on a multi-million row frame.
+    """
+    index = df.index
+    last_ts = index[-1]
+    close = df['close']
+    last = close.iloc[-1]
+
+    session = index.searchsorted(last_ts.normalize())
+    prev = close.iloc[session - 1] if session > 0 else None
+    today = df.iloc[session:]
+
+    year = index.searchsorted(last_ts - pd.DateOffset(years=1))
+    past_year = df.iloc[year:]
+    year_open = close.iloc[year - 1] if year > 0 else close.iloc[0]
+
+    def move(base):
+        if base is None or pd.isna(base) or not base:
+            return None, None
+        return last - base, (last - base) / base * 100
+
+    change, pct = move(prev)
+    year_change, year_pct = move(year_open)
+    return {
+        'last': last, 'asof': last_ts, 'change': change, 'pct': pct,
+        'day_low': today['low'].min(), 'day_high': today['high'].max(),
+        'day_volume': today['volume'].sum() if today['volume'].notna().any() else None,
+        'year_low': past_year['low'].min(), 'year_high': past_year['high'].max(),
+        'year_change': year_change, 'year_pct': year_pct, 'rows': len(df),
+    }
+
+
+def format_count(n):
+    for size, suffix in ((1e9, 'B'), (1e6, 'M'), (1e3, 'K')):
+        if n >= size:
+            return f"{n / size:.1f}{suffix}"
+    return f"{n:,.0f}"
+
+
+def ticker_header(name, summary, daily, first_day, last_day, badge=None):
+    """
+    The top of a one-ticker page: the name, the latest value and its move, and
+    a row of tiles with the session's and the year's numbers.
+    """
+    kind = badge or ("Rate" if daily else "Stock")
+    pill_class = {'rate': 'kind-rate', 'etf': 'kind-etf'}.get(kind.split()[0].lower(), 'kind-stock')
+    delta_text, direction = format_change(summary['change'], summary['pct'], daily)
+    year_text, year_dir = format_change(summary['year_change'], summary['year_pct'], daily)
+    asof_fmt = '%b %d, %Y' if daily else '%b %d, %Y %H:%M'
+
+    def tile(label, value, note=None, cls=''):
+        return html.Div([html.Div(label, className='tile-label'),
+                         html.Div(value, className=f'tile-value {cls}'),
+                         html.Div(note, className='tile-note') if note else None],
+                        className='tile')
+
+    v = lambda x: format_value(x, daily)
+    tiles = [
+        tile("Last session range", f"{v(summary['day_low'])} – {v(summary['day_high'])}"),
+        tile("52-week range", f"{v(summary['year_low'])} – {v(summary['year_high'])}"),
+        tile("1-year change", year_text, cls=year_dir),
+    ]
+    if summary['day_volume'] is not None:
+        tiles.append(tile("Last session volume", format_count(summary['day_volume'])))
+    tiles.append(tile("History", f"{format_count(summary['rows'])} "
+                                 f"{'days' if daily else 'bars'}",
+                      f"{first_day:%b %Y} → {last_day:%b %Y}"))
+
+    return html.Div([
+        html.Div([
+            html.Div([
+                html.Div([html.H1(name), html.Span(kind, className=f'pill {pill_class}')],
+                         className='ticker-title'),
+                html.Div(f"{'Daily' if daily else '1-minute'} data · "
+                         f"{first_day:%b %d, %Y} to {last_day:%b %d, %Y}",
+                         className='ticker-sub'),
+            ], className='rise d1'),
+            html.Div([
+                html.Span(v(summary['last']), className='price'),
+                html.Span(delta_text, className=f'delta {direction}'),
+                html.Div(f"Last at {summary['asof'].strftime(asof_fmt)} · change vs previous session",
+                         className='price-asof'),
+            ], className='price-block rise d2'),
+        ], className='ticker-hero'),
+        html.Div(tiles, className='tiles rise d3'),
+    ])
+
+
+def series_card(name, summary, daily, color, badge=None, role=None):
+    """
+    One ticker's card on a multi-ticker page, edged in its overlay colour.
+    """
+    delta_text, direction = format_change(summary['change'], summary['pct'], daily)
+    kind = badge or ("Rate" if daily else "Stock")
+    pill_class = {'rate': 'kind-rate', 'etf': 'kind-etf'}.get(kind.split()[0].lower(), 'kind-stock')
+    return html.Div([
+        html.Div([html.Span(name), html.Span(kind, className=f'pill {pill_class}')], className='name'),
+        html.Div([html.Span(format_value(summary['last'], daily), className='price'),
+                  html.Span(delta_text, className=f'delta {direction}')],
+                 className='price-block'),
+        html.Div(role, className='meta') if role else None,
+    ], className='series-card', style={'--swatch': color})
+
+
+def toolbar(first_day, last_day, default_start, sizes, interval, daily, phone=False):
+    """
+    The date range, candle size, session and zoom controls over the charts.
+    """
+    return html.Div([
+        html.Div([
+            html.Span("Range", className='control-label'),
+            dcc.DatePickerRange(
+                id='date-range',
+                min_date_allowed=first_day,
+                max_date_allowed=last_day,
+                start_date=default_start,
+                end_date=last_day,
+                display_format='YYYY-MM-DD',
+            ),
+        ], className='control'),
+        html.Div([
+            html.Span("Candles", className='control-label'),
+            dcc.Dropdown(
+                id='interval',
+                options=[{'label': k, 'value': k} for k in sizes],
+                value=interval if interval in sizes else AUTO,
+                clearable=False,
+                searchable=False,
+                style={'width': '150px'},
+            ),
+        ], className='control'),
+        dcc.Checklist(
+            id='session',
+            options=[{'label': ' Regular hours only (9:30–16:00)', 'value': 'regular'}],
+            value=[] if daily else ['regular'],
+            # A daily series has no session hours to filter
+            style={'display': 'none'} if daily else None,
+            className='control',
+        ),
+        html.Div(className='toolbar-spacer'),
+        html.Button('Zoom to selection', id='zoom-selection', disabled=True,
+                    title='Draw a box with the Box Select tool in the chart first',
+                    className='btn-ghost', style={'display': 'none'} if phone else None),
+    ], className='toolbar rise d4')
+
+
+def chart_card(graph, phone=False):
+    # delay_show keeps the spinner from flashing on the quick renders; the
+    # overlay keeps the old chart visible while the new one is built. On a
+    # phone the chart is not dimmed at all: after a pinch the finer candles
+    # just swap in. phone-chart marks the chart for assets/touchzoom.js
+    if phone:
+        return html.Div(dcc.Loading(graph, delay_show=1500, type='dot', color='#22d3ee',
+                                    overlay_style={'visibility': 'visible', 'opacity': 1}),
+                        className='chart-card phone-chart rise d5')
+    return html.Div(dcc.Loading(graph, delay_show=400, type='dot', color='#22d3ee',
+                                overlay_style={'visibility': 'visible', 'opacity': 0.45}),
+                    className='chart-card rise d5')
+
+
 def build_figure(bars, ticker, rule, regular_hours, vis_start, vis_end, label, note,
                  price_range=None, value_label="Price", height=800):
     # A series with no volume (rates) gets the whole height for its candles
@@ -637,11 +1046,12 @@ def build_figure(bars, ticker, rule, regular_hours, vis_start, vis_end, label, n
     fig.add_trace(go.Candlestick(
         x=bars.index, open=bars['open'], high=bars['high'],
         low=bars['low'], close=bars['close'], name=ticker,
-        increasing_line_color='#26a69a', decreasing_line_color='#ef5350',
+        increasing=dict(line=dict(color=UP_COLOR, width=1), fillcolor=UP_COLOR),
+        decreasing=dict(line=dict(color=DOWN_COLOR, width=1), fillcolor=DOWN_COLOR),
     ), row=1, col=1)
 
     if show_volume:
-        colors = ['#26a69a' if c >= o else '#ef5350'
+        colors = [faded(UP_COLOR, 0.45) if c >= o else faded(DOWN_COLOR, 0.45)
                   for o, c in zip(bars['open'], bars['close'])]
         fig.add_trace(go.Bar(x=bars.index, y=bars['volume'], marker_color=colors,
                              name='Volume', showlegend=False), row=2, col=1)
@@ -649,17 +1059,24 @@ def build_figure(bars, ticker, rule, regular_hours, vis_start, vis_end, label, n
     size = RULE_LABELS.get(rule, rule)
     if label == AUTO:
         size += " (auto)"
-    title = f"{ticker} &nbsp;·&nbsp; {size} &nbsp;·&nbsp; {format_window(vis_start, vis_end, rule)}"
-    subtitle = note or ("Drag to pan · scroll to zoom · double-click to fit all · "
-                        "Box Select then 'Zoom to selection' to zoom into a box")
-    title += f"<br><sup>{subtitle}</sup>"
+    compact = is_phone()
+    if compact:
+        # A phone is too narrow for the full title: name and size on one line,
+        # the window under it, the how-to left to the page
+        title = f"{ticker} &nbsp;·&nbsp; {size}"
+        subtitle = note or format_window(vis_start, vis_end, rule)
+    else:
+        title = f"{ticker} &nbsp;·&nbsp; {size} &nbsp;·&nbsp; {format_window(vis_start, vis_end, rule)}"
+        subtitle = note or ("Drag to pan · scroll to zoom · double-click to fit all · "
+                            "Box Select then 'Zoom to selection' to zoom into a box")
+    title += f"<br><span style='font-size:12px;color:{MUTED_COLOR}'>{subtitle}</span>"
 
     fig.update_layout(
         title=title,
-        height=height,
+        height=PHONE_HEIGHT if compact else height,
         showlegend=False,
         xaxis_rangeslider_visible=False,
-        margin=dict(l=60, r=30, t=80, b=40),
+        margin=dict(l=44, r=8, t=64, b=28) if compact else dict(l=64, r=24, t=78, b=36),
         hovermode='x unified',
         # Plotly drags a zoom box by default; panning is what this chart is for
         dragmode='pan',
@@ -674,58 +1091,41 @@ def build_figure(bars, ticker, rule, regular_hours, vis_start, vis_end, label, n
     fig.update_yaxes(title_text=value_label, range=price_range, row=1, col=1)
     if show_volume:
         fig.update_yaxes(title_text="Volume", range=volume_range, row=2, col=1)
-    return fig
+    return style_figure(fig)
 
 
-def create_app(ticker, df, daily=False, interval=AUTO):
+def create_app(ticker, df, daily=False, interval=AUTO, nav=None, badge=None, **dash_kwargs):
+    """
+    One ticker's chart page. nav, if given, replaces the plain top bar (the
+    website uses it for a link back to the ticker picker); badge labels the
+    kind of ticker ("ETF"); dash_kwargs go to Dash(), e.g. the URL prefix the
+    page is served under.
+    """
     source = BarSource(df, daily=daily)
     first_day = source.start.date()
     last_day = source.end.date()
-    if interval in DEFAULT_LOOKBACK:
-        lookback = DEFAULT_LOOKBACK[interval]
-    else:
-        lookback = pd.DateOffset(years=1) if daily else pd.DateOffset(months=1)
-    default_start = first_day if lookback is None else max(first_day, (source.end - lookback).date())
     sizes = [AUTO] + [k for k, rule in INTERVAL_RULES.items() if rule in source.ladder]
     value_label = "Rate (%)" if daily else "Price"
-    kind = "daily" if daily else "1-minute"
+    header = ticker_header(ticker, summarize(df), daily, first_day, last_day, badge)
 
-    app = Dash(__name__, title=f"{ticker} candles")
-    app.layout = html.Div([
-        html.H3(f"{ticker}: {kind} data from {first_day} to {last_day}"),
-        html.Div([
-            html.Label("Jump to "),
-            dcc.DatePickerRange(
-                id='date-range',
-                min_date_allowed=first_day,
-                max_date_allowed=last_day,
-                start_date=default_start,
-                end_date=last_day,
-                display_format='YYYY-MM-DD',
-            ),
-            html.Label("  Candle size ", style={'marginLeft': '20px'}),
-            dcc.Dropdown(
-                id='interval',
-                options=[{'label': k, 'value': k} for k in sizes],
-                value=interval if interval in sizes else AUTO,
-                clearable=False,
-                style={'width': '140px', 'display': 'inline-block', 'verticalAlign': 'middle'},
-            ),
-            dcc.Checklist(
-                id='session',
-                options=[{'label': ' Regular hours only (9:30-16:00)', 'value': 'regular'}],
-                value=[] if daily else ['regular'],
-                # A daily series has no session hours to filter
-                style={'display': 'none' if daily else 'inline-block', 'marginLeft': '20px'},
-            ),
-            html.Button('Zoom to selection', id='zoom-selection', disabled=True,
-                        title='Draw a box with the Box Select tool first',
-                        style={'marginLeft': '20px'}),
-        ], style={'display': 'flex', 'alignItems': 'center', 'flexWrap': 'wrap', 'gap': '6px'}),
-        # delay_show keeps the spinner from flashing on the quick renders
-        dcc.Loading(dcc.Graph(id='chart', config={'scrollZoom': True}), delay_show=400),
-        dcc.Store(id='view'),
-    ], style={'fontFamily': 'sans-serif', 'margin': '16px'})
+    def layout():
+        # Built per visit, so a phone gets its shorter window and touch controls
+        phone = is_phone()
+        return html.Div([
+            nav if nav is not None else topbar(),
+            html.Main([
+                header,
+                toolbar(first_day, last_day, default_start_for(source, interval, daily, phone),
+                        sizes, interval, daily, phone),
+                chart_card(dcc.Graph(id='chart',
+                                     config=PHONE_GRAPH_CONFIG if phone else GRAPH_CONFIG), phone),
+                touch_controls(phone),
+                dcc.Store(id='view'),
+            ], className='chart-page'),
+        ])
+
+    app = make_dash(__name__, f"{ticker} · Candle Charts", **dash_kwargs)
+    app.layout = layout
 
     @app.callback(
         Output('zoom-selection', 'disabled'),
@@ -744,10 +1144,12 @@ def create_app(ticker, df, daily=False, interval=AUTO):
         Input('session', 'value'),
         Input('chart', 'relayoutData'),
         Input('zoom-selection', 'n_clicks'),
+        *[Input(key, 'n_clicks') for key in TOUCH_BUTTONS],
         State('chart', 'selectedData'),
         State('view', 'data'),
     )
-    def update_chart(start_date, end_date, label, session, relayout, _clicks, selected, view):
+    def update_chart(start_date, end_date, label, session, relayout, _clicks, *rest):
+        selected, view = rest[-2:]
         regular_hours = 'regular' in (session or []) and not daily
         price_range = None
         # The drawn box disappears with the redraw, so drop its stale selection too
@@ -765,6 +1167,8 @@ def create_app(ticker, df, daily=False, interval=AUTO):
                 return no_update, no_update, no_update
             vis_start, vis_end, price_range = box
             clear_selection = None
+        elif touch_window(ctx.triggered_id, view):
+            vis_start, vis_end = touch_window(ctx.triggered_id, view)
         elif ctx.triggered_id in ('interval', 'session') and view:
             # Changing candle size or session should stay where the user is looking
             vis_start = pd.Timestamp(view['vis_start'])
@@ -778,17 +1182,20 @@ def create_app(ticker, df, daily=False, interval=AUTO):
         note = ""
         minutes = source.minute_count(vis_start, vis_end, regular_hours)
         if label == AUTO:
-            rule = source.rule_for(vis_start, vis_end, regular_hours)
+            rule = source.rule_for(vis_start, vis_end, regular_hours, candle_target())
         else:
             rule = INTERVAL_RULES[label]
             # A fine candle over a wide window would hand the browser millions of
             # candles, so fall back to the auto size rather than wedge the page
             if minutes / RULE_MINUTES[rule] > MAX_CANDLES:
-                rule = source.rule_for(vis_start, vis_end, regular_hours)
+                rule = source.rule_for(vis_start, vis_end, regular_hours, candle_target())
                 note = (f"{label} candles would be too many to draw over this range; "
                         f"showing {RULE_LABELS[rule]} instead.")
 
-        if ctx.triggered_id == 'chart' and served_by_browser(
+        # The end of a phone gesture (assets/touchzoom.js) always gets a figure
+        # back, as the browser cannot keep the range it drew on its own
+        touched = isinstance(relayout, dict) and 'meta' in relayout
+        if ctx.triggered_id == 'chart' and not touched and served_by_browser(
                 source, view, vis_start, vis_end, label, rule, regular_hours):
             return no_update, no_update, no_update
 
@@ -828,7 +1235,7 @@ def create_app(ticker, df, daily=False, interval=AUTO):
     return app
 
 # Candle colours for the secondaries on the overlay, clear of the primary's green/red
-OVERLAY_COLORS = ['#1f77b4', '#ff7f0e', '#9467bd', '#8c564b', '#e377c2', '#17becf', '#bcbd22']
+OVERLAY_COLORS = ['#60a5fa', '#fbbf24', '#c084fc', '#f472b6', '#22d3ee', '#a3e635', '#fb923c']
 # Height of each chart when several tickers are on the page
 MULTI_HEIGHT = 650
 
@@ -838,8 +1245,10 @@ class Series:
     One ticker on a multi-ticker page: its name, its bars and how to label it.
     """
 
-    def __init__(self, name, df, daily):
+    def __init__(self, name, df, daily, badge=None):
         self.name = name
+        # What kind of ticker it is ("ETF", "Stock", ...) for its card
+        self.badge = badge
         self.source = BarSource(df, daily=daily)
         self.daily = daily
         self.value_label = f"{name} rate (%)" if daily else f"{name} price"
@@ -890,7 +1299,8 @@ def session_candles(series, bars, color, axis, regular_hours):
                     legendgroup=series.name, showlegend=False, hoverinfo='skip')
              for bottom, top in ((body_high, bars['high']), (bars['low'], body_low))]
     candle = go.Bar(x=mid, y=body, base=body_low, width=session_ms * 0.8,
-                    marker=dict(color=[faded(color) if r else color for r in rising],
+                    marker=dict(color=[faded(color, 0.12) if r else faded(color, 0.55)
+                                       for r in rising],
                                 line=dict(color=color, width=1)),
                     yaxis=axis, name=series.name, legendgroup=series.name,
                     customdata=bars[['open', 'high', 'low', 'close']].values,
@@ -912,7 +1322,8 @@ def build_overlay_figure(primary, primary_bars, secondaries, rule, regular_hours
     fig.add_trace(go.Candlestick(
         x=primary_bars.index, open=primary_bars['open'], high=primary_bars['high'],
         low=primary_bars['low'], close=primary_bars['close'], name=primary.name,
-        increasing_line_color='#26a69a', decreasing_line_color='#ef5350',
+        increasing=dict(line=dict(color=UP_COLOR, width=1), fillcolor=UP_COLOR),
+        decreasing=dict(line=dict(color=DOWN_COLOR, width=1), fillcolor=DOWN_COLOR),
     ))
 
     axes = {}
@@ -928,8 +1339,8 @@ def build_overlay_figure(primary, primary_bars, secondaries, rule, regular_hours
             fig.add_trace(go.Candlestick(
                 x=bars.index, open=bars['open'], high=bars['high'],
                 low=bars['low'], close=bars['close'], name=series.name, yaxis=axis,
-                increasing=dict(line=dict(color=color), fillcolor=faded(color)),
-                decreasing=dict(line=dict(color=color), fillcolor=color),
+                increasing=dict(line=dict(color=color), fillcolor=faded(color, 0.12)),
+                decreasing=dict(line=dict(color=color), fillcolor=faded(color, 0.55)),
             ))
         fitted, _ = axis_ranges(bars, vis_start, vis_end)
         axes[f"yaxis{k + 2}"] = dict(overlaying='y', range=fitted, visible=False)
@@ -938,23 +1349,30 @@ def build_overlay_figure(primary, primary_bars, secondaries, rule, regular_hours
     if label == AUTO:
         size += " (auto)"
     names = ", ".join(series.name for series, _ in secondaries)
+    compact = is_phone()
     title = (f"{primary.name} with {names} &nbsp;·&nbsp; {size} &nbsp;·&nbsp; "
              f"{format_window(vis_start, vis_end, rule)}")
     subtitle = note or (f"Price scale is {primary.name}'s; each other ticker is scaled to fill "
                         f"the chart (up hollow, down solid) · hover for prices · "
                         f"drag to pan · scroll to zoom")
-    title += f"<br><sup>{subtitle}</sup>"
+    if compact:
+        # No room for the legend over the subtitle; the ticker cards above the
+        # chart show each ticker's colour
+        fig.update_layout(showlegend=False)
+        title = f"{primary.name} + {names} &nbsp;·&nbsp; {size}"
+        subtitle = note or format_window(vis_start, vis_end, rule)
+    title += f"<br><span style='font-size:12px;color:{MUTED_COLOR}'>{subtitle}</span>"
 
     fitted_price, _ = axis_ranges(primary_bars, vis_start, vis_end)
     fig.update_layout(
         title=title,
-        height=MULTI_HEIGHT,
+        height=PHONE_MULTI_HEIGHT if compact else MULTI_HEIGHT,
         legend=dict(orientation='h', yanchor='bottom', y=1.0, xanchor='right', x=1),
         xaxis=dict(rangeslider_visible=False,
                    rangebreaks=rangebreaks_for(primary_bars, rule, regular_hours),
                    range=[vis_start, vis_end]),
         yaxis=dict(title=dict(text=primary.value_label), range=price_range or fitted_price),
-        margin=dict(l=60, r=30, t=90, b=40),
+        margin=dict(l=44, r=8, t=80, b=28) if compact else dict(l=64, r=24, t=88, b=36),
         hovermode='x unified',
         # Session-wide daily candles are bars; keep them on top of one another
         barmode='overlay',
@@ -962,10 +1380,10 @@ def build_overlay_figure(primary, primary_bars, secondaries, rule, regular_hours
         uirevision=f"{vis_start.isoformat()}|{vis_end.isoformat()}|{rule}|{regular_hours}",
         **axes,
     )
-    return fig
+    return style_figure(fig)
 
 
-def create_multi_app(series_list, interval=AUTO):
+def create_multi_app(series_list, interval=AUTO, nav=None, **dash_kwargs):
     """
     One page for several tickers: an overlay of them all on top, then each
     ticker's own candle chart, all sharing one time window.
@@ -978,58 +1396,53 @@ def create_multi_app(series_list, interval=AUTO):
     source = primary.source
     first_day = source.start.date()
     last_day = source.end.date()
-    if interval in DEFAULT_LOOKBACK:
-        lookback = DEFAULT_LOOKBACK[interval]
-    else:
-        lookback = pd.DateOffset(years=1) if primary.daily else pd.DateOffset(months=1)
-    default_start = first_day if lookback is None else max(first_day, (source.end - lookback).date())
     sizes = [AUTO] + [k for k, rule in INTERVAL_RULES.items() if rule in source.ladder]
     names = [series.name for series in series_list]
     kind = "daily" if primary.daily else "1-minute"
 
     # Chart 0 is the overlay; chart i + 1 is series i on its own
-    def chart(index):
-        return dcc.Loading(dcc.Graph(id={'type': 'chart', 'index': index},
-                                     config={'scrollZoom': True}), delay_show=400)
+    def chart(index, phone):
+        return chart_card(dcc.Graph(id={'type': 'chart', 'index': index},
+                                    config=PHONE_GRAPH_CONFIG if phone else GRAPH_CONFIG), phone)
 
-    app = Dash(__name__, title=f"{' / '.join(names)} candles")
-    app.layout = html.Div([
-        html.H3(f"{primary.name} ({kind} data from {first_day} to {last_day}) "
-                f"with {', '.join(names[1:])}"),
-        html.Div([
-            html.Label("Jump to "),
-            dcc.DatePickerRange(
-                id='date-range',
-                min_date_allowed=first_day,
-                max_date_allowed=last_day,
-                start_date=default_start,
-                end_date=last_day,
-                display_format='YYYY-MM-DD',
-            ),
-            html.Label("  Candle size ", style={'marginLeft': '20px'}),
-            dcc.Dropdown(
-                id='interval',
-                options=[{'label': k, 'value': k} for k in sizes],
-                value=interval if interval in sizes else AUTO,
-                clearable=False,
-                style={'width': '140px', 'display': 'inline-block', 'verticalAlign': 'middle'},
-            ),
-            dcc.Checklist(
-                id='session',
-                options=[{'label': ' Regular hours only (9:30-16:00)', 'value': 'regular'}],
-                value=[] if primary.daily else ['regular'],
-                style={'display': 'none' if primary.daily else 'inline-block', 'marginLeft': '20px'},
-            ),
-            html.Button('Zoom to selection', id='zoom-selection', disabled=True,
-                        title='Draw a box with the Box Select tool first',
-                        style={'marginLeft': '20px'}),
-        ], style={'display': 'flex', 'alignItems': 'center', 'flexWrap': 'wrap', 'gap': '6px'}),
-        chart(0),
-        html.H4("Individual charts", style={'marginTop': '24px'}),
-        *[chart(i + 1) for i in range(len(series_list))],
-        dcc.Store(id='view'),
-        dcc.Store(id='selection'),
-    ], style={'fontFamily': 'sans-serif', 'margin': '16px'})
+    app = make_dash(__name__, f"{' · '.join(names)} · Candle Charts", **dash_kwargs)
+    cards = [series_card(primary.name, summarize(primary.source.df), primary.daily, TEXT_COLOR,
+                         primary.badge, "Primary · green/red candles · price scale")]
+    cards += [series_card(series.name, summarize(series.source.df), series.daily,
+                          OVERLAY_COLORS[k % len(OVERLAY_COLORS)], series.badge,
+                          "Overlay · scaled to fill the chart")
+              for k, series in enumerate(secondaries)]
+    def layout():
+        # Built per visit, so a phone gets its shorter window and touch controls
+        phone = is_phone()
+        return html.Div([
+        nav if nav is not None else topbar(),
+        html.Main([
+            html.Div([
+                html.Div([
+                    html.Div([html.H1(primary.name),
+                              html.Span(f"vs {', '.join(names[1:])}", className='ticker-sub',
+                                        style={'fontSize': '20px', 'marginTop': 0})],
+                             className='ticker-title'),
+                    html.Div(f"{kind.capitalize()} data · {first_day:%b %d, %Y} to "
+                             f"{last_day:%b %d, %Y} · {len(names)} tickers on one time axis",
+                             className='ticker-sub'),
+                ], className='rise d1'),
+            ], className='ticker-hero'),
+            html.Div(cards, className='series-cards rise d2'),
+            toolbar(first_day, last_day,
+                    default_start_for(source, interval, primary.daily, phone),
+                    sizes, interval, primary.daily, phone),
+            chart(0, phone),
+            touch_controls(phone),
+            html.Div("Individual charts", className='subhead'),
+            *[chart(i + 1, phone) for i in range(len(series_list))],
+            dcc.Store(id='view'),
+            dcc.Store(id='selection'),
+        ], className='chart-page'),
+        ])
+
+    app.layout = layout
 
     n_charts = len(series_list) + 1
 
@@ -1063,10 +1476,12 @@ def create_multi_app(series_list, interval=AUTO):
         Input('session', 'value'),
         Input({'type': 'chart', 'index': ALL}, 'relayoutData'),
         Input('zoom-selection', 'n_clicks'),
+        *[Input(key, 'n_clicks') for key in TOUCH_BUTTONS],
         State('selection', 'data'),
         State('view', 'data'),
     )
-    def update_charts(start_date, end_date, label, session, _relayouts, _clicks, selection, view):
+    def update_charts(start_date, end_date, label, session, _relayouts, _clicks, *rest):
+        selection, view = rest[-2:]
         unchanged = [no_update] * n_charts, no_update, [no_update] * n_charts
         regular_hours = 'regular' in (session or []) and not primary.daily
         price_range, box_chart = None, None
@@ -1078,7 +1493,8 @@ def create_multi_app(series_list, interval=AUTO):
             if wanted is None:
                 return unchanged
             vis_start, vis_end = (source.start, source.end) if wanted == 'all' else wanted
-            if view and wanted != 'all':
+            touched = 'meta' in (ctx.triggered[0]['value'] or {})
+            if view and wanted != 'all' and not touched:
                 # Redrawn charts echo back the range they were given; that is
                 # not a move, and redrawing again would loop
                 prev_start, prev_end = pd.Timestamp(view['vis_start']), pd.Timestamp(view['vis_end'])
@@ -1092,6 +1508,8 @@ def create_multi_app(series_list, interval=AUTO):
             vis_start, vis_end, price_range = box
             box_chart = selection['index']
             clear_selection = [None] * n_charts
+        elif touch_window(trigger, view):
+            vis_start, vis_end = touch_window(trigger, view)
         elif trigger in ('interval', 'session') and view:
             vis_start = pd.Timestamp(view['vis_start'])
             vis_end = pd.Timestamp(view['vis_end'])
@@ -1104,11 +1522,11 @@ def create_multi_app(series_list, interval=AUTO):
         note = ""
         minutes = source.minute_count(vis_start, vis_end, regular_hours)
         if label == AUTO:
-            rule = source.rule_for(vis_start, vis_end, regular_hours)
+            rule = source.rule_for(vis_start, vis_end, regular_hours, candle_target())
         else:
             rule = INTERVAL_RULES[label]
             if minutes / RULE_MINUTES[rule] > MAX_CANDLES:
-                rule = source.rule_for(vis_start, vis_end, regular_hours)
+                rule = source.rule_for(vis_start, vis_end, regular_hours, candle_target())
                 note = (f"{label} candles would be too many to draw over this range; "
                         f"showing {RULE_LABELS[rule]} instead.")
 
@@ -1159,6 +1577,9 @@ def create_multi_app(series_list, interval=AUTO):
                 vis_start, vis_end, label if own_rule == rule else "", own_note,
                 price_range if box_chart == i + 1 else None,
                 series.value_label, height=MULTI_HEIGHT))
+        if is_phone():
+            for fig in figures[1:]:
+                fig.update_layout(height=PHONE_MULTI_HEIGHT)
 
         new_view = {'vis_start': vis_start.isoformat(), 'vis_end': vis_end.isoformat(),
                     'rule': rule, 'label': label, 'regular': regular_hours}
@@ -1216,6 +1637,12 @@ def main():
     parser.add_argument('--port', type=int, default=8050, help='Port for the web UI (default 8050)')
     parser.add_argument('--no-browser', action='store_true',
                         help='Do not open a browser; just print the URL')
+    parser.add_argument('--host', default='127.0.0.1',
+                        help='Address to listen on (default 127.0.0.1, reachable only from this '
+                             'machine or through a reverse proxy such as Caddy)')
+    parser.add_argument('--production', action='store_true',
+                        help='Serve with waitress (pip install waitress) instead of the Flask '
+                             'development server, for running as a website behind Caddy')
     args = parser.parse_args()
 
     # dict.fromkeys drops repeats while keeping the order, so the primary stays first
@@ -1230,13 +1657,17 @@ def main():
             series_list.append(Series(ticker, df, rates))
         app = create_multi_app(series_list, interval=args.interval)
 
-    url = f"http://127.0.0.1:{args.port}"
+    url = f"http://{args.host}:{args.port}"
     print(f"Serving {', '.join(tickers)} at {url}  (ctrl-c to stop)")
-    if not args.no_browser:
+    if not args.no_browser and not args.production:
         # The server blocks below, so hand the browser off to a timer
         threading.Timer(1.5, webbrowser.open, args=(url,)).start()
     try:
-        app.run(debug=False, port=args.port)
+        if args.production:
+            from waitress import serve
+            serve(app.server, host=args.host, port=args.port, threads=8)
+        else:
+            app.run(debug=False, host=args.host, port=args.port)
     except OSError as exc:
         raise SystemExit(f"Could not serve on port {args.port}: {exc}\n"
                          f"Another chart may already be running; try --port {args.port + 1}")
