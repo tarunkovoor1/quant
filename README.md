@@ -5,7 +5,7 @@ A set of Python tools for studying how U.S. stocks and ETFs behave, built on yea
 Why I built it:
 I wanted to answer specific questions about market behavior with data instead of intuition. For example: *When SPY drops 1% in the first half hour, what does a given stock usually do? How long does a typical 5% swing last?* The toolkit has two parts: an interactive charting app for exploring the data visually, and a set of analysis scripts that run across the whole stock and ETF universe.
 
-StataStock
+StataStock:
 A website for exploring 1-minute OHLCV data.
 - Zoom-aware resampling: keeps the full history in memory and picks the candle size automatically (1-minute up to monthly) based on zoom level, so years of data stay fast to browse.
 - Multi-ticker overlays: charts a stock alongside SPY, a sector ETF and the 10-year Treasury yield on one synced time axis. Panning or zooming any chart moves them all.
