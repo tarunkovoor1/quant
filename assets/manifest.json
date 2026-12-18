@@ -1,6 +1,6 @@
 {
-  "name": "Statastock",
-  "short_name": "Statastock",
+  "name": "StataStock",
+  "short_name": "StataStock",
   "description": "Minute-by-minute candle charts for stocks, ETFs and Treasury rates.",
   "start_url": "/",
   "scope": "/",

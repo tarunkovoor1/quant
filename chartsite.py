@@ -259,7 +259,7 @@ def feature(icon, heading, text):
 
 
 def create_picker_app():
-    app = make_dash(__name__, "Statastock · every ticker, every minute")
+    app = make_dash(__name__, "StataStock · every ticker, every minute")
 
     def layout():
         files = catalog()
@@ -430,7 +430,7 @@ def make_site():
                 "<meta name=apple-mobile-web-app-capable content=yes>"
                 "<meta name=apple-mobile-web-app-status-bar-style content=black-translucent>"
                 "<link rel=apple-touch-icon href='/assets/apple-touch-icon.png'>"
-                "<title>Statastock</title><link rel=stylesheet href='/assets/theme.css'>"
+                "<title>StataStock</title><link rel=stylesheet href='/assets/theme.css'>"
                 f"<body><div class=message>{body}"
                 "<a class=btn-primary href='/'>Back to the ticker picker</a></div>").encode()
         start_response(status, [('Content-Type', 'text/html; charset=utf-8'),

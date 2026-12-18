@@ -663,7 +663,7 @@ PAGE_METAS = [
     {'name': 'apple-mobile-web-app-capable', 'content': 'yes'},
     {'name': 'mobile-web-app-capable', 'content': 'yes'},
     {'name': 'apple-mobile-web-app-status-bar-style', 'content': 'black-translucent'},
-    {'name': 'apple-mobile-web-app-title', 'content': 'Statastock'},
+    {'name': 'apple-mobile-web-app-title', 'content': 'StataStock'},
     {'name': 'format-detection', 'content': 'telephone=no'},
 ]
 INDEX_STRING = """<!DOCTYPE html>
@@ -828,7 +828,7 @@ def topbar(link=None):
     (text, href) link on the right.
     """
     brand = html.A([html.Img(src=LOGO_SRC, width=30, height=30, alt="", className='brand-logo'),
-                    html.Span(["Stata", html.B("stock")])],
+                    html.Span(["Stata", html.B("Stock")])],
                    href=link[1] if link else None, className='brand')
     right = html.A(link[0], href=link[1], className='topbar-link') if link else None
     return html.Header([brand, right], className='topbar')
@@ -1114,7 +1114,7 @@ def create_app(ticker, df, daily=False, interval=AUTO, nav=None, badge=None, **d
             ], className='chart-page'),
         ])
 
-    app = make_dash(__name__, f"{ticker} · Statastock", **dash_kwargs)
+    app = make_dash(__name__, f"{ticker} · StataStock", **dash_kwargs)
     app.layout = layout
 
     @app.callback(
@@ -1395,7 +1395,7 @@ def create_multi_app(series_list, interval=AUTO, nav=None, **dash_kwargs):
         return chart_card(dcc.Graph(id={'type': 'chart', 'index': index},
                                     config=PHONE_GRAPH_CONFIG if phone else GRAPH_CONFIG), phone)
 
-    app = make_dash(__name__, f"{' · '.join(names)} · Statastock", **dash_kwargs)
+    app = make_dash(__name__, f"{' · '.join(names)} · StataStock", **dash_kwargs)
     cards = [series_card(primary.name, summarize(primary.source.df), primary.daily, TEXT_COLOR,
                          primary.badge, "Primary · green/red candles · price scale")]
     cards += [series_card(series.name, summarize(series.source.df), series.daily,
