@@ -649,18 +649,8 @@ SANS = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Inter, Roboto, sans
 MONO = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace'
 GRAPH_CONFIG = {'scrollZoom': True, 'displaylogo': False,
                 'modeBarButtonsToRemove': ['lasso2d', 'autoScale2d']}
-# A small candle pair, the site's logo
-LOGO_SVG = (
-    "data:image/svg+xml;utf8,"
-    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'>"
-    "<defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>"
-    "<stop offset='0' stop-color='%2322d3ee'/><stop offset='1' stop-color='%238b5cf6'/>"
-    "</linearGradient></defs>"
-    "<rect x='1' y='1' width='26' height='26' rx='8' fill='url(%23g)'/>"
-    "<path d='M10 6v16M18 5v17' stroke='%23070b14' stroke-width='1.6' stroke-linecap='round'/>"
-    "<rect x='7.5' y='10' width='5' height='8' rx='1.2' fill='%23070b14'/>"
-    "<rect x='15.5' y='8' width='5' height='10' rx='1.2' fill='none' stroke='%23070b14' stroke-width='1.6'/>"
-    "</svg>")
+# The site's logo: the app icon, rising candles under a glowing S-curve
+LOGO_SRC = '/assets/icon-192.png'
 
 
 # Every page's <head>: sized for phones (including the notch, via
@@ -673,7 +663,7 @@ PAGE_METAS = [
     {'name': 'apple-mobile-web-app-capable', 'content': 'yes'},
     {'name': 'mobile-web-app-capable', 'content': 'yes'},
     {'name': 'apple-mobile-web-app-status-bar-style', 'content': 'black-translucent'},
-    {'name': 'apple-mobile-web-app-title', 'content': 'Candles'},
+    {'name': 'apple-mobile-web-app-title', 'content': 'Statastock'},
     {'name': 'format-detection', 'content': 'telephone=no'},
 ]
 INDEX_STRING = """<!DOCTYPE html>
@@ -837,8 +827,8 @@ def topbar(link=None):
     The bar across the top of every page: the site's name and, if given, a
     (text, href) link on the right.
     """
-    brand = html.A([html.Img(src=LOGO_SVG, width=28, height=28, alt=""),
-                    html.Span(["Candle ", html.B("Charts")])],
+    brand = html.A([html.Img(src=LOGO_SRC, width=30, height=30, alt="", className='brand-logo'),
+                    html.Span(["Stata", html.B("stock")])],
                    href=link[1] if link else None, className='brand')
     right = html.A(link[0], href=link[1], className='topbar-link') if link else None
     return html.Header([brand, right], className='topbar')
@@ -1124,7 +1114,7 @@ def create_app(ticker, df, daily=False, interval=AUTO, nav=None, badge=None, **d
             ], className='chart-page'),
         ])
 
-    app = make_dash(__name__, f"{ticker} · Candle Charts", **dash_kwargs)
+    app = make_dash(__name__, f"{ticker} · Statastock", **dash_kwargs)
     app.layout = layout
 
     @app.callback(
@@ -1405,7 +1395,7 @@ def create_multi_app(series_list, interval=AUTO, nav=None, **dash_kwargs):
         return chart_card(dcc.Graph(id={'type': 'chart', 'index': index},
                                     config=PHONE_GRAPH_CONFIG if phone else GRAPH_CONFIG), phone)
 
-    app = make_dash(__name__, f"{' · '.join(names)} · Candle Charts", **dash_kwargs)
+    app = make_dash(__name__, f"{' · '.join(names)} · Statastock", **dash_kwargs)
     cards = [series_card(primary.name, summarize(primary.source.df), primary.daily, TEXT_COLOR,
                          primary.badge, "Primary · green/red candles · price scale")]
     cards += [series_card(series.name, summarize(series.source.df), series.daily,
