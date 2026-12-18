@@ -358,10 +358,6 @@ def create_picker_app():
                                     "or ETF to see how they moved together."),
                         ], className='features'),
                     ], className='section'),
-
-                    html.Footer("Charts are built from data on this server. "
-                                "Large histories such as SPY can take up to half a minute "
-                                "to open the first time.", className='footer'),
                 ], className='landing-main'),
             ], className='landing'),
             dcc.Location(id='go', refresh=True),

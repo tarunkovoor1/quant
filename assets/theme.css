@@ -473,15 +473,6 @@ kbd {
 .feature h3 { margin: 0 0 6px; font-size: 16px; }
 .feature p { margin: 0; color: var(--text-2); font-size: 14px; line-height: 1.55; }
 
-.footer {
-  margin-top: 80px;
-  padding-top: 24px;
-  border-top: 1px solid var(--line);
-  color: var(--text-3);
-  font-size: 13px;
-  text-align: center;
-}
-
 /* Entrance animation */
 .rise { opacity: 0; animation: rise 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) forwards; }
 .d1 { animation-delay: 0.05s; } .d2 { animation-delay: 0.15s; } .d3 { animation-delay: 0.25s; }
